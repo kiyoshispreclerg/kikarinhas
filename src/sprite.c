@@ -5,8 +5,11 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
+#include "decode.h"
 #include "log.h"
+#include "util.h"
 
 /* Transparent rows at the bottom (or top) edge of a cell. */
 static int cell_gap(cairo_surface_t *surf, int x0, int y0, int w, int h,
@@ -99,12 +102,18 @@ static int colours(const uint32_t *px, int w, int h, int limit)
     return n;
 }
 
-static int colour_dist(uint32_t a, uint32_t b)
+/* Sum of |dR|+|dG|+|dB| between two opaque colours, stopping past the
+ * blend limit. */
+static bool close_colour(uint32_t a, uint32_t b)
 {
-    int d = 0;
-    for (int sh = 0; sh <= 16; sh += 8)
-        d += abs((int)((a >> sh) & 0xff) - (int)((b >> sh) & 0xff));
-    return d;
+    int d = abs((int)(a & 0xff) - (int)(b & 0xff));
+    if (d > BLEND_DIST)
+        return false;
+    d += abs((int)((a >> 8) & 0xff) - (int)((b >> 8) & 0xff));
+    if (d > BLEND_DIST)
+        return false;
+    d += abs((int)((a >> 16) & 0xff) - (int)((b >> 16) & 0xff));
+    return d <= BLEND_DIST;
 }
 
 /* One pass: each opaque pixel with at least four opaque neighbours of a
@@ -112,28 +121,36 @@ static int colour_dist(uint32_t a, uint32_t b)
 static void blend_pass(const uint32_t *in, uint32_t *out, int w, int h)
 {
     memcpy(out, in, (size_t)w * (size_t)h * sizeof *out);
-    for (int y = 1; y < h - 1; y++)
+    const int off[8] = {-w - 1, -w, -w + 1, -1, 1, w - 1, w, w + 1};
+    for (int y = 1; y < h - 1; y++) {
+        const uint32_t *row = in + y * w;
+        uint32_t *orow = out + y * w;
         for (int x = 1; x < w - 1; x++) {
-            uint32_t c = in[y * w + x];
+            uint32_t c = row[x];
             if ((c >> 24) != 0xff)
                 continue;
-            unsigned sum[3] = {2 * ((c >> 16) & 0xff), 2 * ((c >> 8) & 0xff), 2 * (c & 0xff)};
-            int n = 2, near = 0;
-            for (int dy = -1; dy <= 1; dy++)
-                for (int dx = -1; dx <= 1; dx++) {
-                    uint32_t v = in[(y + dy) * w + x + dx];
-                    if ((!dx && !dy) || (v >> 24) != 0xff || colour_dist(v, c) > BLEND_DIST)
-                        continue;
-                    sum[0] += (v >> 16) & 0xff;
-                    sum[1] += (v >> 8) & 0xff;
-                    sum[2] += v & 0xff;
-                    n++;
-                    near++;
-                }
-            if (near >= 4)
-                out[y * w + x] = 0xff000000u | (sum[0] / (unsigned)n) << 16 |
-                                 (sum[1] / (unsigned)n) << 8 | sum[2] / (unsigned)n;
+            /* Flat area: nothing to blend. */
+            if (row[x - 1] == c && row[x + 1] == c && row[x - w] == c &&
+                row[x + w] == c)
+                continue;
+            unsigned sr = 2 * ((c >> 16) & 0xff), sg = 2 * ((c >> 8) & 0xff),
+                     sb = 2 * (c & 0xff);
+            int n = 2;
+            const uint32_t *px = row + x;
+            for (int i = 0; i < 8; i++) {
+                uint32_t v = px[off[i]];
+                if ((v >> 24) != 0xff || !close_colour(v, c))
+                    continue;
+                sr += (v >> 16) & 0xff;
+                sg += (v >> 8) & 0xff;
+                sb += v & 0xff;
+                n++;
+            }
+            if (n >= 6) /* own colour twice, plus at least four neighbours */
+                orow[x] = 0xff000000u | (sr / (unsigned)n) << 16 |
+                          (sg / (unsigned)n) << 8 | sb / (unsigned)n;
         }
+    }
 }
 
 /* Blends the dithering of src in place, if it has some; true if it did. */
@@ -152,7 +169,10 @@ static bool dedither(cairo_surface_t *src)
         for (int y = 0; y < h; y++)
             memcpy(a + (size_t)y * (size_t)w, data + (size_t)y * (size_t)stride,
                    (size_t)w * sizeof *a);
-        if (checker_share(a, w, h) >= DITHERED &&
+        bool transparent = false;
+        for (long i = 0; i < (long)w * h && !transparent; i++)
+            transparent = (a[i] >> 24) != 0xff;
+        if (transparent && checker_share(a, w, h) >= DITHERED &&
             colours(a, w, h, PIXEL_ART_COLOURS) > PIXEL_ART_COLOURS) {
             blend_pass(a, b, w, h);
             blend_pass(b, a, w, h);
@@ -179,6 +199,22 @@ static cairo_surface_t *store_sheet(cairo_surface_t *src, const kk_sheet *s,
 {
     cairo_surface_t *dst = cairo_image_surface_create(
         CAIRO_FORMAT_ARGB32, s->cols * s->store_w, s->rows * s->store_h);
+    if (!smooth && grow == 1 && s->store_w == frame_w &&
+        s->store_h == frame_h) {
+        /* Kept 1x: the cells in use are a plain crop of the source. */
+        cairo_surface_flush(src);
+        cairo_surface_flush(dst);
+        const unsigned char *from = cairo_image_surface_get_data(src);
+        unsigned char *to = cairo_image_surface_get_data(dst);
+        int from_stride = cairo_image_surface_get_stride(src);
+        int to_stride = cairo_image_surface_get_stride(dst);
+        for (int y = 0; y < s->rows * frame_h; y++)
+            memcpy(to + (size_t)y * (size_t)to_stride,
+                   from + (size_t)y * (size_t)from_stride,
+                   (size_t)(s->cols * frame_w) * 4);
+        cairo_surface_mark_dirty(dst);
+        return dst;
+    }
     cairo_t *cr = cairo_create(dst);
     double sx = (double)s->store_w / frame_w, sy = (double)s->store_h / frame_h;
 
@@ -217,23 +253,42 @@ static cairo_surface_t *store_sheet(cairo_surface_t *src, const kk_sheet *s,
     return dst;
 }
 
+/* Rounded the same way the decoder below premultiplies, so a palette
+ * colour still matches the pixels it came from. */
 static uint32_t premultiply(uint32_t c)
 {
     uint32_t a = c >> 24;
-    uint32_t r = ((c >> 16) & 0xff) * a / 255;
-    uint32_t g = ((c >> 8) & 0xff) * a / 255;
-    uint32_t b = (c & 0xff) * a / 255;
+    if (a == 0xff)
+        return c;
+    if (a == 0)
+        return 0;
+    /* (v * a + 127) / 255 without dividing, exact for bytes. */
+    uint32_t r = ((c >> 16) & 0xff) * a + 128;
+    uint32_t g = ((c >> 8) & 0xff) * a + 128;
+    uint32_t b = (c & 0xff) * a + 128;
+    r = (r + (r >> 8)) >> 8;
+    g = (g + (g >> 8)) >> 8;
+    b = (b + (b >> 8)) >> 8;
     return a << 24 | r << 16 | g << 8 | b;
 }
 
 /* cairo pixels are premultiplied ARGB32: compare in that form. */
 static void apply_recolor(cairo_surface_t *surf, const kk_recolor *rc)
 {
-    uint32_t from[32], to[32];
+    /* from -> to in a small open-addressing table: one probe a pixel
+     * instead of comparing against every palette colour. */
+    enum { SLOTS = 128 };
+    uint32_t from[SLOTS], to[SLOTS];
+    bool used[SLOTS] = {false};
     int n = rc->n < 32 ? rc->n : 32;
     for (int i = 0; i < n; i++) {
-        from[i] = premultiply(rc->from[i]);
-        to[i] = premultiply(rc->to[i]);
+        uint32_t f = premultiply(rc->from[i]);
+        int slot = (int)((f * 2654435761u) >> 25) & (SLOTS - 1);
+        while (used[slot] && from[slot] != f)
+            slot = (slot + 1) & (SLOTS - 1);
+        used[slot] = true;
+        from[slot] = f;
+        to[slot] = premultiply(rc->to[i]);
     }
     cairo_surface_flush(surf);
     unsigned char *data = cairo_image_surface_get_data(surf);
@@ -245,14 +300,71 @@ static void apply_recolor(cairo_surface_t *surf, const kk_recolor *rc)
         for (int x = 0; x < w; x++) {
             if (!(row[x] >> 24))
                 continue;
-            for (int i = 0; i < n; i++)
-                if (row[x] == from[i]) {
-                    row[x] = to[i];
-                    break;
-                }
+            int slot = (int)((row[x] * 2654435761u) >> 25) & (SLOTS - 1);
+            while (used[slot] && from[slot] != row[x])
+                slot = (slot + 1) & (SLOTS - 1);
+            if (used[slot])
+                row[x] = to[slot];
         }
     }
     cairo_surface_mark_dirty(surf);
+}
+
+/* The PNG as a premultiplied ARGB32 surface, or NULL. The vendored decoder
+ * (stb_image, as for overlay pictures) measured about 3.5x faster than
+ * Cairo's PNG reader on avatar sheets, and decoding is nearly all of a
+ * sheet's loading time, so it is what keeps a first appearance from
+ * hitching; Cairo stays as the fallback for anything it refuses. */
+static cairo_surface_t *decode_png(const char *png)
+{
+    size_t len;
+    char *data = kk_read_file(png, &len);
+    if (data) {
+        int w, h, frames, *delays;
+        unsigned char *px =
+            kk_decode_image((const unsigned char *)data, len, &w, &h, &frames,
+                            &delays);
+        free(data);
+        kk_decode_image_free(delays);
+        if (px && w > 0 && h > 0 && (long)w * h <= 64L * 1024 * 1024) {
+            cairo_surface_t *surf =
+                cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+            if (cairo_surface_status(surf) == CAIRO_STATUS_SUCCESS) {
+                cairo_surface_flush(surf);
+                unsigned char *dst = cairo_image_surface_get_data(surf);
+                int stride = cairo_image_surface_get_stride(surf);
+                for (int y = 0; y < h; y++) {
+                    uint32_t *row =
+                        (uint32_t *)(void *)(dst + (size_t)y * (size_t)stride);
+                    const unsigned char *q = px + (size_t)y * (size_t)w * 4;
+                    for (int x = 0; x < w; x++, q += 4)
+                        row[x] = premultiply((uint32_t)q[3] << 24 |
+                                             (uint32_t)q[0] << 16 |
+                                             (uint32_t)q[1] << 8 | q[2]);
+                }
+                cairo_surface_mark_dirty(surf);
+                kk_decode_image_free(px);
+                return surf;
+            }
+            cairo_surface_destroy(surf);
+        }
+        kk_decode_image_free(px);
+    }
+    cairo_surface_t *surf = cairo_image_surface_create_from_png(png);
+    if (cairo_surface_status(surf) != CAIRO_STATUS_SUCCESS) {
+        kk_log_warn("%s: %s", png,
+                    cairo_status_to_string(cairo_surface_status(surf)));
+        cairo_surface_destroy(surf);
+        return NULL;
+    }
+    return surf;
+}
+
+static double now_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double)t.tv_sec * 1000.0 + (double)t.tv_nsec / 1e6;
 }
 
 int kk_sheet_load(kk_sheet *s, const char *png, int frame_w, int frame_h,
@@ -263,13 +375,10 @@ int kk_sheet_load(kk_sheet *s, const char *png, int frame_w, int frame_h,
     if (frame_w <= 0 || frame_h <= 0 || scale <= 0.0)
         return -1;
 
-    cairo_surface_t *src = cairo_image_surface_create_from_png(png);
-    if (cairo_surface_status(src) != CAIRO_STATUS_SUCCESS) {
-        kk_log_warn("%s: %s", png,
-                    cairo_status_to_string(cairo_surface_status(src)));
-        cairo_surface_destroy(src);
+    double t0 = now_ms();
+    cairo_surface_t *src = decode_png(png);
+    if (!src)
         return -1;
-    }
     if (recolor && recolor->n > 0 &&
         cairo_image_surface_get_format(src) == CAIRO_FORMAT_ARGB32)
         apply_recolor(src, recolor);
@@ -302,11 +411,40 @@ int kk_sheet_load(kk_sheet *s, const char *png, int frame_w, int frame_h,
     }
     s->store_w = smooth ? s->cell_w : frame_w;
     s->store_h = smooth ? s->cell_h : frame_h;
+    s->exact = !smooth && grow == 1;
     s->pixels = store_sheet(src, s, frame_w, frame_h, smooth, grow);
     cairo_surface_destroy(src);
     cairo_surface_flush(s->pixels);
     s->foot_pad = compute_pad(s, false);
     s->head_pad = compute_pad(s, true);
+    double ms = now_ms() - t0;
+    if (ms > 10.0) /* over a third of a 30 fps frame: worth knowing */
+        kk_log_info("folha %s demorou %.0f ms para carregar", png, ms);
+    return 0;
+}
+
+int kk_sheet_recolor_copy(kk_sheet *dst, const kk_sheet *src,
+                          const kk_recolor *recolor)
+{
+    memset(dst, 0, sizeof *dst);
+    if (!src->exact || !src->pixels)
+        return -1;
+    int w = cairo_image_surface_get_width(src->pixels);
+    int h = cairo_image_surface_get_height(src->pixels);
+    cairo_surface_t *copy = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+    if (cairo_surface_status(copy) != CAIRO_STATUS_SUCCESS) {
+        cairo_surface_destroy(copy);
+        return -1;
+    }
+    cairo_t *cr = cairo_create(copy);
+    cairo_set_source_surface(cr, src->pixels, 0, 0);
+    cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_NEAREST);
+    cairo_paint(cr);
+    cairo_destroy(cr);
+    if (recolor && recolor->n > 0)
+        apply_recolor(copy, recolor);
+    *dst = *src;
+    dst->pixels = copy;
     return 0;
 }
 

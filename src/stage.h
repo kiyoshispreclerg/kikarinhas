@@ -85,6 +85,12 @@ typedef struct {
     const kk_layer *back_layers[KK_MAX_LAYERS]; /* drawn under the avatars */
     int n_back_layers;
 
+    /* Prewarming (kk_stage_prewarm): where it got to, and how much sheet
+     * memory it has filled so far. */
+    int prewarm_user, prewarm_pool;
+    long prewarm_bytes;
+    bool prewarm_done;
+
     kk_rect removed; /* area of avatars removed since the last paint */
     kk_rect damage[KK_MAX_DAMAGE];
     int n_damage;
@@ -107,6 +113,14 @@ kk_view kk_stage_view(const kk_stage *s);
 
 /* Loads (once) the sheet of def at the stage scale; NULL if unusable. */
 const kk_sheet *kk_stage_sheet(kk_stage *s, const kk_sa_avatar *def);
+
+/* Loads one not-yet-loaded sheet, in the order people are likely to need
+ * them: the configured default, the saved choices of known viewers
+ * (avatar, palette and gear), then the pool handed out by hash, up to a
+ * memory budget. Called once a frame, it spreads the PNG decoding that
+ * used to hitch a first appearance over the idle time after startup.
+ * True while there may be more to load. */
+bool kk_stage_prewarm(kk_stage *s);
 
 /* Adds an avatar that is not tied to anyone in the chat. */
 int kk_stage_spawn(kk_stage *s, const kk_sa_avatar *def, const char *label);

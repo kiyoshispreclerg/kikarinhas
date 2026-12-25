@@ -28,6 +28,8 @@ typedef struct {
     int foot_pad; /* on-screen transparent rows under the feet in idle/walk */
     int head_pad; /* same, above the head */
     bool dedithered; /* the source was found dithered and blended */
+    bool exact;      /* stored pixels are the source's own (not rescaled or
+                      * blended), so a palette can be applied to a copy */
 } kk_sheet;
 
 /* Exact colour swap applied to the source pixels (a palette). */
@@ -43,6 +45,12 @@ int kk_sheet_load(kk_sheet *s, const char *png, int frame_w, int frame_h,
                   double scale, bool smooth, int max_rows, int max_cols,
                   const kk_recolor *recolor);
 void kk_sheet_free(kk_sheet *s);
+
+/* A copy of an exact sheet with a palette applied, without reading or
+ * decoding the PNG again (the slow part of loading). -1 when src is not
+ * exact or there is no memory. */
+int kk_sheet_recolor_copy(kk_sheet *dst, const kk_sheet *src,
+                          const kk_recolor *recolor);
 
 /* Draws cell (row, col) with its top-left corner at (x, y). */
 void kk_sheet_draw(const kk_sheet *s, cairo_t *cr, int row, int col, bool left,

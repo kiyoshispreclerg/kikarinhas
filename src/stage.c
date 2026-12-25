@@ -442,10 +442,16 @@ static const kk_sheet *look_sheet(kk_stage *s, const kk_sa_avatar *def,
     const kk_sa_palette *pal = &def->palettes[palette];
     kk_recolor rc = {def->main_colors, pal->colors,
                      pal->n < def->n_main_colors ? pal->n : def->n_main_colors};
-    ps->ok = def->image && def->n_anims > 0 &&
-             kk_sheet_load(&ps->sheet, def->image, def->frame_w, def->frame_h,
-                           s->cfg.scale / def->ppu, def->smooth, def->n_anims,
-                           max_frames(def), &rc) == 0;
+    /* From the sheet already in memory when its pixels are the source's
+     * own: no PNG to decode again, which is nearly all of the cost. */
+    const kk_sheet *base = kk_stage_sheet(s, def);
+    ps->ok = base && kk_sheet_recolor_copy(&ps->sheet, base, &rc) == 0;
+    if (!ps->ok)
+        ps->ok = def->image && def->n_anims > 0 &&
+                 kk_sheet_load(&ps->sheet, def->image, def->frame_w,
+                               def->frame_h, s->cfg.scale / def->ppu,
+                               def->smooth, def->n_anims, max_frames(def),
+                               &rc) == 0;
     ps->next = s->palette_sheets;
     s->palette_sheets = ps;
     return ps->ok ? &ps->sheet : NULL;
@@ -460,6 +466,93 @@ static const kk_sheet *gear_sheet(kk_stage *s, const kk_sa_piece *p)
         s->gear_state[p->id] = ok ? 1 : -1;
     }
     return s->gear_state[p->id] == 1 ? &s->gear_sheets[p->id] : NULL;
+}
+
+/* ---- prewarming ---------------------------------------------------------- */
+
+/* How much sheet memory prewarming may fill with the hash pool; the saved
+ * choices go first and are not counted against it. */
+#define KK_PREWARM_BUDGET (64L * 1024 * 1024)
+
+static long sheet_bytes(const kk_sheet *sh)
+{
+    if (!sh || !sh->pixels)
+        return 0;
+    return (long)cairo_image_surface_get_width(sh->pixels) *
+           cairo_image_surface_get_height(sh->pixels) * 4;
+}
+
+static bool palette_cached(const kk_stage *s, int avatar, int palette)
+{
+    for (const kk_palette_sheet *ps = s->palette_sheets; ps; ps = ps->next)
+        if (ps->avatar == avatar && ps->palette == palette)
+            return true;
+    return false;
+}
+
+bool kk_stage_prewarm(kk_stage *s)
+{
+    if (s->prewarm_done)
+        return false;
+    const kk_sa_avatar *def = s->cfg.default_avatar;
+    if (def && s->sheet_state[def - s->lib->avatars] == 0) {
+        s->prewarm_bytes += sheet_bytes(kk_stage_sheet(s, def));
+        return true;
+    }
+    /* The saved choices of everyone who has talked before. */
+    while (s->cfg.users && s->prewarm_user < kk_users_count(s->cfg.users)) {
+        const char *key = kk_users_key(s->cfg.users, s->prewarm_user);
+        const char *saved = kk_users_get(s->cfg.users, key, KK_USER_AVATAR);
+        def = saved ? kk_sa_find(s->lib, saved) : NULL;
+        if (def && s->sheet_state[def - s->lib->avatars] == 0) {
+            s->prewarm_bytes += sheet_bytes(kk_stage_sheet(s, def));
+            return true;
+        }
+        const char *pal =
+            def ? kk_users_get(s->cfg.users, key, KK_USER_PALETTE) : NULL;
+        int pi = pal ? kk_sa_find_palette(def, pal) : -1;
+        if (pi >= 0 && !palette_cached(s, (int)(def - s->lib->avatars), pi)) {
+            s->prewarm_bytes += sheet_bytes(look_sheet(s, def, pi));
+            return true;
+        }
+        const char *gear = kk_users_get(s->cfg.users, key, KK_USER_GEAR);
+        char buf[1024];
+        if (gear && kk_pathf(buf, sizeof buf, "%s", gear)) {
+            char *save;
+            for (char *path = strtok_r(buf, ",", &save); path;
+                 path = strtok_r(NULL, ",", &save)) {
+                int set;
+                const kk_sa_piece *piece =
+                    kk_sa_piece_by_path(s->lib, path, &set);
+                if (piece && s->gear_state[piece->id] == 0) {
+                    s->prewarm_bytes += sheet_bytes(gear_sheet(s, piece));
+                    return true;
+                }
+            }
+        }
+        s->prewarm_user++;
+    }
+    /* Then the avatars a new viewer may be handed by hash. */
+    while (s->prewarm_pool < s->n_pool) {
+        int i = s->pool[s->prewarm_pool++];
+        if (s->sheet_state[i] != 0)
+            continue;
+        /* A huge sheet can take several frames to decode and blend;
+         * prewarming it would hitch the very thing it is avoiding, so
+         * those still load on first use. Saved choices above are exempt:
+         * they are likely to be needed. */
+        const kk_sa_avatar *a = &s->lib->avatars[i];
+        if ((long)a->frame_w * a->frame_h * a->n_anims * max_frames(a) >
+            1024L * 1024)
+            continue;
+        if (s->prewarm_bytes > KK_PREWARM_BUDGET)
+            break;
+        s->prewarm_bytes +=
+            sheet_bytes(kk_stage_sheet(s, &s->lib->avatars[i]));
+        return true;
+    }
+    s->prewarm_done = true;
+    return false;
 }
 
 static kk_avatar *add_avatar(kk_stage *s, const kk_sa_avatar *def,

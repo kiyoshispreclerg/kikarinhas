@@ -7,6 +7,7 @@
 
 #include "../harness.h"
 #include "stage.h"
+#include "users.h"
 
 static kk_sa_avatar make(char *key, bool system)
 {
@@ -58,9 +59,36 @@ TEST(only_system_avatars_are_all_there_is)
     kk_stage_free(&s);
 }
 
+/* Prewarming tries the saved choices first, then the pool, one sheet a
+ * call, and then stops. The images do not exist, so every load fails and
+ * is remembered as tried. */
+TEST(prewarm_loads_saved_then_pool_once)
+{
+    char k1[] = "ana", k2[] = "bia";
+    kk_sa_avatar av[] = {make(k1, false), make(k2, false)};
+    kk_sa_library lib = {.avatars = av, .count = 2};
+    kk_users *users = kk_users_open("/tmp/kk-prewarm-users.tsv");
+    kk_users_set(users, "youtube:u1", KK_USER_AVATAR, "bia");
+    kk_stage s;
+    kk_stage_config cfg = config();
+    cfg.users = users;
+    CHECK_INT_EQ(kk_stage_init(&s, &lib, &cfg), 0);
+    CHECK(kk_stage_prewarm(&s));       /* bia, the saved choice */
+    CHECK_INT_EQ(s.sheet_state[1], -1);
+    CHECK_INT_EQ(s.sheet_state[0], 0); /* ana not yet */
+    CHECK(kk_stage_prewarm(&s));       /* ana, from the pool */
+    CHECK_INT_EQ(s.sheet_state[0], -1);
+    CHECK(!kk_stage_prewarm(&s));      /* nothing left */
+    CHECK(!kk_stage_prewarm(&s));
+    kk_stage_free(&s);
+    kk_users_free(users);
+    remove("/tmp/kk-prewarm-users.tsv");
+}
+
 int main(void)
 {
     RUN(hash_defaults_skip_system_avatars);
     RUN(only_system_avatars_are_all_there_is);
+    RUN(prewarm_loads_saved_then_pool_once);
     return harness_report();
 }

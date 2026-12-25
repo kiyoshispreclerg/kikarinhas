@@ -67,9 +67,49 @@ TEST(sprite_pixel_art_keeps_its_dithering)
     CHECK_INT_EQ(frac, 45);
 }
 
+TEST(sprite_palette_copies_the_loaded_sheet)
+{
+    write_sheet(2); /* pixel art: stored pixels are the source's own */
+    kk_sheet sh;
+    CHECK_INT_EQ(kk_sheet_load(&sh, path, 32, 32, 2.0, false, 0, 0, NULL), 0);
+    CHECK(sh.exact);
+    uint32_t from[] = {0xffd08080u}, to[] = {0xff102030u};
+    kk_recolor rc = {from, to, 1};
+    kk_sheet copy;
+    CHECK_INT_EQ(kk_sheet_recolor_copy(&copy, &sh, &rc), 0);
+    CHECK_INT_EQ(copy.store_w, sh.store_w);
+    CHECK_INT_EQ(copy.foot_pad, sh.foot_pad);
+    /* A recoloured pixel in the copy, the original untouched. */
+    cairo_surface_flush(copy.pixels);
+    cairo_surface_flush(sh.pixels);
+    const uint32_t *cp = (const uint32_t *)(const void *)
+        cairo_image_surface_get_data(copy.pixels);
+    const uint32_t *op = (const uint32_t *)(const void *)
+        cairo_image_surface_get_data(sh.pixels);
+    int stride = cairo_image_surface_get_stride(sh.pixels) / 4;
+    bool changed = false, kept = false;
+    for (int y = 4; y < 28; y++)
+        for (int x = 4; x < 28; x++) {
+            changed |= cp[y * stride + x] == 0xff102030u;
+            kept |= op[y * stride + x] == 0xffd08080u;
+        }
+    kk_sheet_free(&copy);
+    kk_sheet_free(&sh);
+
+    /* A pre-scaled sheet is not exact: no copy, the caller loads it. */
+    CHECK_INT_EQ(kk_sheet_load(&sh, path, 32, 32, 1.4, false, 0, 0, NULL), 0);
+    CHECK(!sh.exact);
+    CHECK_INT_EQ(kk_sheet_recolor_copy(&copy, &sh, &rc), -1);
+    kk_sheet_free(&sh);
+    unlink(path);
+    CHECK(changed);
+    CHECK(kept);
+}
+
 int main(void)
 {
     RUN(sprite_dithered_picture_is_blended);
     RUN(sprite_pixel_art_keeps_its_dithering);
+    RUN(sprite_palette_copies_the_loaded_sheet);
     return harness_report();
 }

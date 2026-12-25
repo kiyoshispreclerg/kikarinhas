@@ -1908,8 +1908,12 @@ static void run(app *a)
             kk_window_present(a->win, rects, n);
             full = false;
         }
-        if (tick)
+        if (tick) {
             kk_chatwin_paint(a->chatwin, t);
+            /* One sheet a frame, in the slack after painting, so a first
+             * appearance does not pay the PNG decoding. */
+            kk_stage_prewarm(a->stage);
+        }
     }
 }
 
