@@ -139,7 +139,9 @@ build/kikarinhas -c /tmp/x.ini --socket $XDG_RUNTIME_DIR/kk-teste.sock
   estático vai para superfícies em cache e só é copiado a cada quadro.
 - Caminhos com `kk_pathf` (falha em vez de truncar).
 - `README.md` (inglês, padrão) e `README.pt-BR.md` andam juntos: mudou um, mude o
-  outro.
+  outro. Idem `docs/configuration.md` e `docs/configuracao.md`, onde mora o
+  detalhe das chaves de configuração (o README é sobre o app, sem detalhar
+  chaves).
 - Commits em inglês, terminando com a linha Co-Authored-By.
 
 ## Próximas fases (ver PLANO.md)
