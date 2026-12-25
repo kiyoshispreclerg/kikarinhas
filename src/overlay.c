@@ -144,6 +144,7 @@ bool kk_overlay_show(kk_overlay *o, const char *key, const char *file,
     s->pinned = false;
     s->pic = pic;
     s->p = *p;
+    s->p.sound = NULL; /* the overlay only places the picture */
     s->life = p->seconds > 0 ? p->seconds : DEFAULT_S;
     /* Again while showing: keep it up (no new fade-in), time starts over. */
     s->start = same ? -2 : -1;

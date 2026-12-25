@@ -37,6 +37,7 @@
  *              action, data, aliases = a, b, cooldown, global_cooldown,
  *              role = anyone|member|trusted|mod|owner, enabled = yes|no,
  *              seconds = auto|N, x = 50, y = 50, scale = 100 (image),
+ *              sound = NAME (image: also play that sound-board sound),
  *              cost = 0 (points)
  *   [soundboard] enabled, volume = 100 (%), device = default,
  *              voices = 8, commands = yes

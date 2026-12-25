@@ -30,6 +30,7 @@ enum {
     COL_X,
     COL_Y,
     COL_SCALE,
+    COL_SOUND, /* image command: sound-board name to also play */
     COL_COST, /* long, points */
     COL_CUSTOM, /* not a built-in: name and action can change */
     N_COLS,
@@ -134,7 +135,9 @@ static void set_row(editor *e, GtkTreeIter *it, const kk_config_command *k, bool
                        k->user_cd, COL_GCD, k->global_cd, COL_ROLE, (int)k->role,
                        COL_ROLE_LABEL, _(ROLE_LABELS[k->role]), COL_SECONDS,
                        k->params.seconds, COL_X, k->params.x, COL_Y, k->params.y, COL_SCALE,
-                       k->params.scale, COL_COST, k->cost, COL_CUSTOM, custom, -1);
+                       k->params.scale, COL_SOUND,
+                       k->params.sound ? k->params.sound : "", COL_COST, k->cost,
+                       COL_CUSTOM, custom, -1);
 }
 
 /* The row back as a command; free with free_row. */
@@ -148,7 +151,8 @@ static void get_row(editor *e, GtkTreeIter *it, kk_config_command *k, gboolean *
                        &k->name, COL_ACTION, &k->action, COL_DATA, &k->data, COL_ALIASES,
                        aliases, COL_CD, &k->user_cd, COL_GCD, &k->global_cd, COL_ROLE, &role,
                        COL_SECONDS, &k->params.seconds, COL_X, &k->params.x, COL_Y,
-                       &k->params.y, COL_SCALE, &k->params.scale, COL_COST, &k->cost,
+                       &k->params.y, COL_SCALE, &k->params.scale, COL_SOUND,
+                       &k->params.sound, COL_COST, &k->cost,
                        COL_CUSTOM, custom, -1);
     k->enabled = enabled;
     k->role = (kk_role)role;
@@ -159,6 +163,7 @@ static void free_row(kk_config_command *k, gchar *aliases)
     g_free(k->name);
     g_free(k->action);
     g_free(k->data);
+    g_free(k->params.sound);
     g_free(aliases);
 }
 
@@ -193,12 +198,12 @@ typedef struct {
     bool custom;
     GtkWidget *dlg, *table, *problem, *scroll;
     GtkWidget *name, *action, *enabled, *aliases, *cd, *gcd, *role, *cost;
-    GtkWidget *data, *sound, *avatar, *text, *file, *x, *y, *scale, *sec_auto, *sec,
+    GtkWidget *data, *sound, *image_sound, *avatar, *text, *file, *x, *y, *scale, *sec_auto, *sec,
         *preview, *player;
     /* Rows shown or hidden with the action: label and widget. */
-    GtkWidget *rows[16][2];
+    GtkWidget *rows[20][2];
     int n_rows;
-    int r_data, r_sound, r_avatar, r_text, r_file, r_place, r_preview, r_seconds, r_player;
+    int r_data, r_sound, r_image_sound, r_avatar, r_text, r_file, r_place, r_preview, r_seconds, r_player;
     GdkPixbuf *pix; /* the picture, for the preview */
 } dialog;
 
@@ -258,6 +263,7 @@ static void update_rows(dialog *d)
     show_row(d, d->r_data, is(a, "color") || is(a, "gear") || is(a, "emote"));
     show_row(d, d->r_avatar, is(a, "avatar"));
     show_row(d, d->r_sound, is(a, "sound"));
+    show_row(d, d->r_image_sound, is(a, "image"));
     show_row(d, d->r_text, is(a, "text"));
     show_row(d, d->r_file, is(a, "image"));
     show_row(d, d->r_place, is(a, "image"));
@@ -501,6 +507,19 @@ static void build_dialog(dialog *d, const kk_config_command *k, const char *titl
     d->r_sound = add_row(d, _("Sound"), d->sound,
                          _("A sound of the Sounds tab. Empty: !sound NAME, whatever the "
                            "person asks for."));
+    d->image_sound = gtk_combo_box_text_new_with_entry();
+    for (bool more = gtk_tree_model_get_iter_first(sm, &it); more;
+         more = gtk_tree_model_iter_next(sm, &it)) {
+        gchar *sname;
+        gtk_tree_model_get(sm, &it, 0, &sname, -1);
+        gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(d->image_sound), sname);
+        g_free(sname);
+    }
+    combo_entry_set(d->image_sound,
+                    is(k->action, "image") && k->params.sound ? k->params.sound : "");
+    d->r_image_sound = add_row(d, _("Also play"), d->image_sound,
+                               _("Optional: a sound of the Sounds tab, played when the "
+                                 "picture shows. Empty: no sound."));
 
     d->text = gtk_text_view_new();
     gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(d->text), GTK_WRAP_WORD_CHAR);
@@ -610,6 +629,9 @@ static bool apply_dialog(dialog *d, GtkTreeIter *it, bool is_new)
     }
 
     gchar *data = NULL;
+    gchar *image_sound = is(a, "image")
+                             ? g_strstrip(g_strdup(combo_entry_get(d->image_sound)))
+                             : g_strdup("");
     if (is(a, "text")) {
         GtkTextBuffer *b = gtk_text_view_get_buffer(GTK_TEXT_VIEW(d->text));
         GtkTextIter i0, i1;
@@ -642,6 +664,7 @@ static bool apply_dialog(dialog *d, GtkTreeIter *it, bool is_new)
     if (missing) {
         problem(d, missing);
         g_free(data);
+        g_free(image_sound);
         return false;
     }
 
@@ -661,6 +684,7 @@ static bool apply_dialog(dialog *d, GtkTreeIter *it, bool is_new)
             .x = gtk_spin_button_get_value(GTK_SPIN_BUTTON(d->x)),
             .y = gtk_spin_button_get_value(GTK_SPIN_BUTTON(d->y)),
             .scale = gtk_spin_button_get_value(GTK_SPIN_BUTTON(d->scale)),
+            .sound = image_sound[0] ? image_sound : NULL,
         },
     };
     set_row(e, it, &k, d->custom);
@@ -670,6 +694,7 @@ static bool apply_dialog(dialog *d, GtkTreeIter *it, bool is_new)
     gtk_list_store_set(e->commands, it, COL_ALIASES, aliases, -1);
     g_free(aliases);
     g_free(data);
+    g_free(image_sound);
     return true;
 }
 
@@ -892,8 +917,8 @@ GtkWidget *commands_page(editor *e, const kk_config *cfg)
                                      G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING,
                                      G_TYPE_STRING, G_TYPE_DOUBLE, G_TYPE_DOUBLE, G_TYPE_INT,
                                      G_TYPE_STRING, G_TYPE_DOUBLE, G_TYPE_DOUBLE,
-                                     G_TYPE_DOUBLE, G_TYPE_DOUBLE, G_TYPE_LONG,
-                                     G_TYPE_BOOLEAN);
+                                     G_TYPE_DOUBLE, G_TYPE_DOUBLE, G_TYPE_STRING,
+                                     G_TYPE_LONG, G_TYPE_BOOLEAN);
     for (int i = 0; i < cfg->n_commands; i++) {
         kk_config_command k = cfg->commands[i];
         bool custom = builtin(k.name) == NULL;
@@ -1058,6 +1083,8 @@ static void save_command(editor *e, GtkTreeIter *it)
     put_num(e, section, "x", k.params.x, 50);
     put_num(e, section, "y", k.params.y, 50);
     put_num(e, section, "scale", k.params.scale, 100);
+    put(e, section, "sound",
+        strcmp(k.action, "image") == 0 && k.params.sound ? k.params.sound : "", NULL);
     /* Against the built-in's own price (!bomb has one), else 0. */
     char cost[32], d_cost[32];
     snprintf(cost, sizeof cost, "%ld", k.cost);

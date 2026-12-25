@@ -295,6 +295,43 @@ TEST(each_sound_is_a_command_sharing_the_cooldown)
     kk_config_free(&c);
 }
 
+/* An image command may name a sound to play with the picture. */
+TEST(image_command_plays_its_sound)
+{
+    char text[1024];
+    snprintf(text, sizeof text,
+             "[sound.buzina]\nfile = x.ogg\n"
+             "[command.logo]\naction = image\ndata = %s/small.jpg\nsound = buzina\n"
+             "[command.mudo]\naction = image\ndata = %s/small.jpg\n"
+             "[command.orfa]\naction = image\ndata = %s/small.jpg\nsound = nada\n",
+             KK_FIXTURES_DIR, KK_FIXTURES_DIR, KK_FIXTURES_DIR);
+    kk_config c = load_text(text);
+    CHECK_INT_EQ(n_warnings, 0);
+    CHECK_STR_EQ(kk_config_find_command(&c, "logo")->params.sound, "buzina");
+    CHECK(kk_config_find_command(&c, "mudo")->params.sound == NULL);
+    kk_config copy;
+    CHECK(kk_config_copy(&copy, &c));
+    kk_config_free(&c);
+    CHECK_STR_EQ(kk_config_find_command(&copy, "logo")->params.sound, "buzina");
+
+    kk_overlay *overlay = kk_overlay_new();
+    kk_actions actions = {.sound = fake_sound, .overlay = overlay};
+    kk_commands *cmds = kk_commands_new(&actions);
+    n_warnings = 0;
+    /* Only the orphan sound is a problem; the command still registers. */
+    CHECK_INT_EQ(kk_actions_register(cmds, &copy, count_warning, NULL), 1);
+    CHECK_STR_HAS(last_warning, "nada");
+    played = 0;
+    CHECK_INT_EQ(say(cmds, "a", "!logo", 0), KK_CMD_RAN);
+    CHECK_INT_EQ(played, 1);
+    CHECK_STR_EQ(played_name, "buzina");
+    CHECK_INT_EQ(say(cmds, "a", "!mudo", 0), KK_CMD_RAN);
+    CHECK_INT_EQ(played, 1); /* no sound named, none played */
+    kk_commands_free(cmds);
+    kk_overlay_free(overlay);
+    kk_config_free(&copy);
+}
+
 static char help_lines[2048];
 static int help_n;
 
@@ -600,6 +637,7 @@ int main(void)
     RUN(sound_names_from_files);
     RUN(relative_sound_files_follow_the_config);
     RUN(each_sound_is_a_command_sharing_the_cooldown);
+    RUN(image_command_plays_its_sound);
     RUN(help_lists_what_a_person_may_use);
     RUN(soundboard_plays_by_name_or_alias);
     RUN(imports_stream_avatars_sounds);

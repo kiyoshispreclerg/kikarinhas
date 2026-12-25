@@ -230,6 +230,7 @@ static void command_free(kk_config_command *k)
     free(k->name);
     free(k->action);
     free(k->data);
+    free(k->params.sound);
     for (int i = 0; i < k->n_aliases; i++)
         free(k->aliases[i]);
 }
@@ -245,9 +246,11 @@ static bool command_copy(kk_config_command *dst, const kk_config_command *src)
         .params = src->params,
         .cost = src->cost,
     };
+    dst->params.sound = NULL; /* params came over shallow; copy the string */
     bool ok = kk_config_set_str(&dst->name, src->name) &&
               kk_config_set_str(&dst->action, src->action) &&
-              kk_config_set_str(&dst->data, src->data);
+              kk_config_set_str(&dst->data, src->data) &&
+              kk_config_set_str(&dst->params.sound, src->params.sound);
     for (int i = 0; i < src->n_aliases; i++)
         ok = kk_config_set_str(&dst->aliases[i], src->aliases[i]) && ok;
     return ok;
@@ -1384,6 +1387,8 @@ static void apply_command(kk_config *c, const warner *w, const char *name)
         get_double(w, &k->params.y, -100, 200);
     } else if (key_is(w, "scale")) {
         get_double(w, &k->params.scale, 1, 10000);
+    } else if (key_is(w, "sound")) {
+        get_str(w, &k->params.sound);
     } else if (key_is(w, "cost")) {
         get_points(w, &k->cost);
     } else {

@@ -73,6 +73,7 @@ void kk_commands_free(kk_commands *c)
         for (int k = 0; k < c->cmds[i].n_names; k++)
             free(c->cmds[i].names[k]);
         free(c->cmds[i].data);
+        free(c->cmds[i].params.sound);
         free(c->cmds[i].group);
         free(c->cmds[i].help);
         for (int k = 0; k < c->cmds[i].n_arg_costs; k++)
@@ -118,6 +119,7 @@ int kk_commands_add(kk_commands *c, const char *name, kk_cmd_fn fn,
     }
     free(cmd->data);
     cmd->data = data ? strdup(data) : NULL;
+    free(cmd->params.sound);
     cmd->params = KK_CMD_PARAMS_DEFAULT;
     cmd->cost = 0;
     cmd->fn = fn;
@@ -150,7 +152,12 @@ int kk_commands_set_params(kk_commands *c, const char *name, const kk_cmd_params
     command *cmd = find(c, name);
     if (!cmd)
         return -1;
+    char *sound = p->sound ? strdup(p->sound) : NULL;
+    if (p->sound && !sound)
+        return -1;
+    free(cmd->params.sound);
     cmd->params = *p;
+    cmd->params.sound = sound; /* the table owns its copy */
     return 0;
 }
 

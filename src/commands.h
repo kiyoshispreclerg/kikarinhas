@@ -36,9 +36,12 @@ typedef struct {
     double seconds;     /* on screen; <= 0: the action decides */
     double x, y;        /* percent of the window, where an image's centre goes */
     double scale;       /* percent of an image's own size */
+    char *sound;        /* sound-board name an image command also plays, or
+                         * NULL; owned by whoever holds the params (the
+                         * config, or the command table's own copy) */
 } kk_cmd_params;
 
-#define KK_CMD_PARAMS_INIT {.seconds = -1, .x = 50, .y = 50, .scale = 100}
+#define KK_CMD_PARAMS_INIT {.seconds = -1, .x = 50, .y = 50, .scale = 100, .sound = NULL}
 #define KK_CMD_PARAMS_DEFAULT ((kk_cmd_params)KK_CMD_PARAMS_INIT)
 
 typedef struct {

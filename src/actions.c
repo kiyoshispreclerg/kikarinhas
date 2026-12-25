@@ -218,12 +218,17 @@ static bool cmd_text(const kk_cmd_call *c)
 }
 
 /* !logo: data is a picture file, shown at the command's place and scale for
- * its seconds. */
+ * its seconds. A "sound =" in its section also plays that sound-board sound;
+ * the picture is what counts, so a missing sound never fails the command. */
 static bool cmd_image(const kk_cmd_call *c)
 {
     kk_actions *a = ctx(c);
-    return c->data && c->data[0] && a->overlay &&
-           kk_overlay_show(a->overlay, c->name, c->data, c->params);
+    if (!c->data || !c->data[0] || !a->overlay ||
+        !kk_overlay_show(a->overlay, c->name, c->data, c->params))
+        return false;
+    if (c->params->sound && c->params->sound[0] && a->sound)
+        a->sound(a->sound_ud, c->msg, c->params->sound);
+    return true;
 }
 
 /* !song: what the desktop is playing (MPRIS), in a bubble. data, when set,
@@ -937,6 +942,15 @@ int kk_actions_register(kk_commands *c, const kk_config *cfg,
             continue;
         }
         kk_commands_set_params(c, k->name, &k->params);
+        if (k->params.sound && strcmp(k->action, "image") == 0 &&
+            !kk_config_find_sound(cfg, k->params.sound)) {
+            snprintf(msg, sizeof msg,
+                     "o som \"%s\" de !%s não está na mesa de som",
+                     k->params.sound, k->name);
+            if (warn)
+                warn(ud, 0, msg);
+            problems++;
+        }
         kk_commands_set_cost(c, k->name, NULL, k->cost);
         bool is_help = strcmp(k->action, "help") == 0;
         bool is_sound = strcmp(k->action, "sound") == 0 && !k->data;
